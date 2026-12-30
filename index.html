@@ -56,6 +56,11 @@ img{max-width:100%}
 .g-p{margin:0;color:var(--muted);text-align:center}
 .g-actions{display:flex;flex-direction:column;gap:10px}
 .g-big{height:46px;width:100%;font-size:15px}
+.pw-wrap{position:relative}
+.pw-wrap .inp{padding-right:42px}
+.pw-eye{position:absolute;right:5px;bottom:4px;width:32px;height:32px;display:grid;place-items:center;border:0;background:none;cursor:pointer;color:var(--muted);border-radius:6px}
+.pw-eye:hover{color:var(--ink);background:var(--surface-2)}
+.pw-eye svg{width:18px;height:18px}
 .nav-foot{display:flex;flex-direction:column;gap:8px}
 .lock-btn{align-self:flex-start}
 .dot.bad{background:var(--red)}
@@ -616,18 +621,39 @@ function b64url(buf){return b64(buf).replace(/\+/g,"-").replace(/\//g,"_").repla
 
 const ITER=310000;
 async function deriveKey(pw,salt){const base=await crypto.subtle.importKey("raw",te.encode(pw),"PBKDF2",false,["deriveKey"]);return crypto.subtle.deriveKey({name:"PBKDF2",salt,iterations:ITER,hash:"SHA-256"},base,{name:"AES-GCM",length:256},false,["encrypt","decrypt"])}
+function importDek(raw){return crypto.subtle.importKey("raw",raw,{name:"AES-GCM"},false,["encrypt","decrypt"])}
+/* v2: data is encrypted with a random data key (DEK) stored in the file; the app password only locks the screen (verified by the check token) and can be reset without touching data. */
+async function newKeySet(pw){K.dekRaw=crypto.getRandomValues(new Uint8Array(32));K.key=await importDek(K.dekRaw);K.pwSalt=crypto.getRandomValues(new Uint8Array(16));K.pwKey=await deriveKey(pw,K.pwSalt)}
+async function setPassword(pw){K.pwSalt=crypto.getRandomValues(new Uint8Array(16));K.pwKey=await deriveKey(pw,K.pwSalt)}
 function dataObj(){return {settings:S.settings,invoices:S.invoices,buyers:S.buyers,items:S.items}}
-async function seal(obj){
-  const iv=crypto.getRandomValues(new Uint8Array(12));
-  const ct=await crypto.subtle.encrypt({name:"AES-GCM",iv},K.key,te.encode(JSON.stringify(obj)));
-  return JSON.stringify({app:"rightvenue-invoices",version:1,kdf:"PBKDF2-SHA256",iterations:ITER,salt:b64(K.salt),iv:b64(iv),data:b64(ct),savedAt:new Date().toISOString()});
+async function seal(){
+  const piv=crypto.getRandomValues(new Uint8Array(12));
+  const pct=await crypto.subtle.encrypt({name:"AES-GCM",iv:piv},K.key,te.encode(JSON.stringify(dataObj())));
+  const civ=crypto.getRandomValues(new Uint8Array(12));
+  const cct=await crypto.subtle.encrypt({name:"AES-GCM",iv:civ},K.pwKey,te.encode("rv-ok"));
+  return JSON.stringify({app:"rightvenue-invoices",version:2,kdf:"PBKDF2-SHA256",iterations:ITER,pwSalt:b64(K.pwSalt),check:{iv:b64(civ),data:b64(cct)},dek:b64(K.dekRaw),payload:{iv:b64(piv),data:b64(pct)},savedAt:new Date().toISOString()});
 }
-async function unseal(text,pw,key){
+async function unseal(text,pw){
   let f;try{f=JSON.parse(text)}catch{throw new Error("notours")}
   if(!f||f.app!=="rightvenue-invoices")throw new Error("notours");
-  const salt=unb64(f.salt);const k=key||await deriveKey(pw,salt);
+  if(f.version===2){
+    const pwSalt=unb64(f.pwSalt);const pwKey=await deriveKey(pw,pwSalt);
+    try{await crypto.subtle.decrypt({name:"AES-GCM",iv:unb64(f.check.iv)},pwKey,unb64(f.check.data))}catch{throw new Error("badpw")}
+    const dekRaw=unb64(f.dek);const dekKey=await importDek(dekRaw);
+    let pt;try{pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:unb64(f.payload.iv)},dekKey,unb64(f.payload.data))}catch{throw new Error("corrupt")}
+    return {v:2,key:dekKey,dekRaw,pwKey,pwSalt,obj:JSON.parse(td.decode(pt))};
+  }
+  const salt=unb64(f.salt);const k=await deriveKey(pw,salt);
   let pt;try{pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:unb64(f.iv)},k,unb64(f.data))}catch{throw new Error("badpw")}
-  return {key:k,salt,obj:JSON.parse(td.decode(pt))};
+  return {v:1,obj:JSON.parse(td.decode(pt))};
+}
+async function unsealDek(text){
+  const f=JSON.parse(text);
+  if(!f||f.app!=="rightvenue-invoices")throw new Error("notours");
+  if(f.version!==2)throw new Error("v1");
+  const dekRaw=unb64(f.dek);const dekKey=await importDek(dekRaw);
+  const pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:unb64(f.payload.iv)},dekKey,unb64(f.payload.data));
+  return {dekRaw,dekKey,obj:JSON.parse(td.decode(pt))};
 }
 function loadObj(o){
   S.settings={...DEFAULTS,...(o.settings||{})};S.invoices=Array.isArray(o.invoices)?o.invoices:[];S.buyers=Array.isArray(o.buyers)?o.buyers:[];S.items=Array.isArray(o.items)?o.items:[];
@@ -647,7 +673,7 @@ async function flush(force){
   if(saving){again=true;return}
   saving=true;
   try{
-    const text=await seal(dataObj());
+    const text=await seal();
     if(K.mode==="file"){
       const f=await K.handle.getFile();
       if(!force&&K.lastMod&&f.lastModified!==K.lastMod){saving=false;S.saveState="conflict";setSync();conflictModal();return}
@@ -680,9 +706,9 @@ function conflictModal(){
 }
 async function reloadFromFile(announce){
   try{let r;
-    if(K.mode==="dropbox"){const d=await DBX.download();if(!d)throw new Error("gone");r=await unseal(d.text,null,K.key);K.rev=d.rev}
-    else{const f=await K.handle.getFile();r=await unseal(await f.text(),null,K.key);K.lastMod=f.lastModified}
-    loadObj(r.obj);S.saveState="saved";setSync();
+    if(K.mode==="dropbox"){const d=await DBX.download();if(!d)throw new Error("gone");r=await unsealDek(d.text);K.rev=d.rev}
+    else{const f=await K.handle.getFile();r=await unsealDek(await f.text());K.lastMod=f.lastModified}
+    K.key=r.dekKey;K.dekRaw=r.dekRaw;loadObj(r.obj);S.saveState="saved";setSync();
     if(S.view==="editor"&&S.inv&&!S.invIsNew){const fresh=S.invoices.find(x=>x.id===S.inv.id);if(fresh)S.inv=JSON.parse(JSON.stringify(fresh));else{S.inv=null;location.hash="invoices";return}}
     render();if(announce)toast("Loaded the newer data file");}
   catch(e){if(e.message==="badpw"){toast("The data file's password was changed on another PC. Unlock again.",true);lockApp()}else toast("Couldn't read the data file",true)}
@@ -708,7 +734,10 @@ async function delItem(id){S.items=S.items.filter(x=>x.id!==id);persist()}
 async function putSettings(patch){S.settings={...S.settings,...patch};persist()}
 
 /* ---------- lock screen ---------- */
-function gate(html){$("#app").hidden=true;const g=$("#gate");g.hidden=false;g.innerHTML=`<div class="gate-card"><img class="gate-logo" src="${LOGO}" alt="rightVenue"><div class="brand-sub" style="text-align:center;margin-top:0">Invoice Studio</div>${html}</div>`}
+const EYE_OPEN='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3 3.9M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18"/></svg>';
+function enhancePw(root){(root||document).querySelectorAll("input[type=password]").forEach(function(inp){if(inp.dataset.eye)return;inp.dataset.eye="1";var p=inp.parentElement;if(p)p.classList.add("pw-wrap");var b=document.createElement("button");b.type="button";b.className="pw-eye";b.setAttribute("aria-label","Show password");b.innerHTML=EYE_OPEN;inp.insertAdjacentElement("afterend",b);b.addEventListener("click",function(){var sh=inp.getAttribute("type")==="password";inp.setAttribute("type",sh?"text":"password");b.innerHTML=sh?EYE_OFF:EYE_OPEN;b.setAttribute("aria-label",sh?"Hide password":"Show password");inp.focus()})})}
+function gate(html){$("#app").hidden=true;const g=$("#gate");g.hidden=false;g.innerHTML=`<div class="gate-card"><img class="gate-logo" src="${LOGO}" alt="rightVenue"><div class="brand-sub" style="text-align:center;margin-top:0">Invoice Studio</div>${html}</div>`;enhancePw(g)}
 function gateErr(m){const e=$("#gErr");if(e){e.hidden=!m;e.textContent=m||""}}
 function busy(btn,txt){btn.disabled=true;btn.dataset.l=btn.innerHTML;btn.textContent=txt}
 function unbusy(btn){if(!btn)return;btn.disabled=false;if(btn.dataset.l)btn.innerHTML=btn.dataset.l}
@@ -818,11 +847,11 @@ function showCreate(){
         K.handle=h;K.fileName=h.name;K.mode="file";
       }
       busy(btn,"Securing your data…");
-      K.salt=crypto.getRandomValues(new Uint8Array(16));K.key=await deriveKey(pw,K.salt);
+      await newKeySet(pw);
       loadObj({});
-      if(K.mode==="dropbox"){K.rev=await DBX.upload(await seal(dataObj()),null)}
-      if(K.mode==="file"){const w=await K.handle.createWritable();await w.write(await seal(dataObj()));await w.close();K.lastMod=(await K.handle.getFile()).lastModified;await kvSet("handle",K.handle)}
-      await kvSet("cache",await seal(dataObj()));await kvSet("mode",K.mode);
+      if(K.mode==="dropbox"){K.rev=await DBX.upload(await seal(),null)}
+      if(K.mode==="file"){const w=await K.handle.createWritable();await w.write(await seal());await w.close();K.lastMod=(await K.handle.getFile()).lastModified;await kvSet("handle",K.handle)}
+      await kvSet("cache",await seal());await kvSet("mode",K.mode);
       S.savedAt=new Date();enterApp(true);
     }catch(err){unbusy(btn);if(err.name!=="AbortError")gateErr(K.mode==="dropbox"?(err.message==="conflict"?"A data file already exists in your Dropbox. Go back and unlock it instead.":"Couldn't save to Dropbox. Check your internet and try again."):"Couldn't create the data file. Try a different folder.")}
   });
@@ -834,9 +863,11 @@ function showUnlock(fresh){
     <label class="f"><span>App password</span><input class="inp" id="gPw" type="password" autocomplete="current-password" required></label>
     <div class="err" id="gErr" hidden></div>
     <button class="btn primary g-big" id="gGo">Unlock</button>
+    ${K.importText?"":`<button type="button" class="btn ghost" id="gForgot">Forgot password?</button>`}
     ${K.mode==="dropbox"?`<button type="button" class="btn ghost" id="gOther">${K.importText?"Back":"Disconnect Dropbox"}</button>`:FS_OK?`<button type="button" class="btn ghost" id="gOther">Use a different data file</button>`:""}
   </form>`);
   $("#gPw").focus();
+  $("#gForgot")?.addEventListener("click",showReset);
   $("#gOther")?.addEventListener("click",()=>{if(K.mode==="dropbox"){if(K.importText){K.importText=null;showDbxSetup()}else{DBX.disconnect();showWelcome()}return}K.handle=null;K.mode=null;showWelcome()});
   $("#gForm").addEventListener("submit",async e=>{
     e.preventDefault();const pw=$("#gPw").value,btn=$("#gGo");
@@ -852,10 +883,13 @@ function showUnlock(fresh){
         busy(btn,"Unlocking…");
         const f=await K.handle.getFile();text=await f.text();K.lastMod=f.lastModified;
       }else{busy(btn,"Unlocking…");text=await kvGet("cache")}
-      const r=await unseal(text,pw);K.key=r.key;K.salt=r.salt;loadObj(r.obj);
-      if(K.mode==="dropbox"&&K.importText){K.rev=await DBX.upload(text,null);K.importText=null;toast("Your data file is now in Dropbox")}
+      const r=await unseal(text,pw);loadObj(r.obj);
+      if(r.v===2){K.key=r.key;K.dekRaw=r.dekRaw;K.pwKey=r.pwKey;K.pwSalt=r.pwSalt;}
+      else{await newKeySet(pw);}
+      if(K.mode==="dropbox"&&K.importText){K.importText=null;toast("Your data file is now in Dropbox")}
       if(K.mode==="file")await kvSet("handle",K.handle);
-      await kvSet("cache",text);await kvSet("mode",K.mode);
+      await kvSet("mode",K.mode);
+      if(r.v===2){await kvSet("cache",text);}else{await flush(true)}
       enterApp(fresh);
     }catch(err){unbusy(btn);
       gateErr(err.message==="badpw"?"Wrong password. Try again.":err.message==="notconnected"?"Dropbox needs to be connected again.":err.message==="offline"||String(err.message).startsWith("dbx")?("Couldn't reach Dropbox. "+(err.detail||"Check your internet and try again.")):err.message==="conflict"?"A data file already exists in your Dropbox.":err.message==="notours"?"That file isn't a rightVenue data file.":err.name==="NotFoundError"?"The data file wasn't found. It may have been moved or renamed in Dropbox. Use a different data file.":"Couldn't open the data file. Check that Dropbox is running.");
@@ -898,14 +932,49 @@ async function changePassword(){
     if(p1.length<8)return err("Use at least 8 characters.");
     if(p1!==$("#p2").value)return err("The new passwords don't match.");
     const btn=$("#pGo");busy(btn,"Changing…");
-    try{const test=await deriveKey(p0,K.salt);
-      const probe=JSON.parse(await seal({}));try{await crypto.subtle.decrypt({name:"AES-GCM",iv:unb64(probe.iv)},test,unb64(probe.data))}catch{unbusy(btn);return err("The current password is wrong.")}
-      K.salt=crypto.getRandomValues(new Uint8Array(16));K.key=await deriveKey(p1,K.salt);await flush(true);closeModal();toast("Password changed")}
+    try{const cand=await deriveKey(p0,K.pwSalt);
+      const tiv=crypto.getRandomValues(new Uint8Array(12));const tok=await crypto.subtle.encrypt({name:"AES-GCM",iv:tiv},K.pwKey,te.encode("x"));
+      try{await crypto.subtle.decrypt({name:"AES-GCM",iv:tiv},cand,tok)}catch{unbusy(btn);return err("The current password is wrong.")}
+      await setPassword(p1);await flush(true);closeModal();toast("Password changed")}
     catch{unbusy(btn);err("Couldn't change the password. Try again.")}
   });
 }
+async function doReset(pw){
+  let text;
+  if(K.mode==="dropbox"){const d=await DBX.download();if(!d)throw new Error("nofile");text=d.text;K.rev=d.rev}
+  else if(K.handle){const f=await K.handle.getFile();text=await f.text();K.lastMod=f.lastModified}
+  else{text=await kvGet("cache")}
+  if(!text)throw new Error("nofile");
+  const r=await unsealDek(text);
+  K.dekRaw=r.dekRaw;K.key=r.dekKey;loadObj(r.obj);
+  await setPassword(pw);
+  await flush(true);
+  await kvSet("mode",K.mode);
+  enterApp(true);
+}
+function showReset(){
+  gate(`<h1>Reset password</h1>
+  <p class="g-p">Set a new password. <b>Your invoices will not be deleted</b> \u2014 they will open with the new password.</p>
+  <form id="gForm" class="stack">
+    <label class="f"><span>New password (at least 8 characters)</span><input class="inp" id="gPw" type="password" autocomplete="new-password" required minlength="8"></label>
+    <label class="f"><span>Type it again</span><input class="inp" id="gPw2" type="password" autocomplete="new-password" required></label>
+    <div class="err" id="gErr" hidden></div>
+    <button class="btn primary g-big" id="gGo">Set new password</button>
+    <button type="button" class="btn ghost" id="gBack">Back</button>
+  </form>`);
+  $("#gBack").onclick=()=>showUnlock();
+  $("#gPw").focus();
+  $("#gForm").addEventListener("submit",async e=>{
+    e.preventDefault();const pw=$("#gPw").value;
+    if(pw.length<8)return gateErr("Use at least 8 characters.");
+    if(pw!==$("#gPw2").value)return gateErr("The two passwords don't match.");
+    const btn=$("#gGo");busy(btn,"Setting\u2026");
+    try{await doReset(pw)}
+    catch(err){unbusy(btn);gateErr(err.message==="v1"?"Open the app once with your current password first, then you can reset it.":err.message==="nofile"?"No saved invoices found yet to keep.":err.message==="notconnected"?"Connect Dropbox again, then reset.":"Couldn't reset right now. Check your internet and try again.")}
+  });
+}
 async function downloadBackup(){
-  try{const text=await seal(dataObj());const blob=new Blob([text],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=`rightvenue-backup-${todayISO()}.json`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000);toast("Backup saved to your Downloads folder")}
+  try{const text=await seal();const blob=new Blob([text],{type:"application/json"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=`rightvenue-backup-${todayISO()}.json`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000);toast("Backup saved to your Downloads folder")}
   catch{toast("Couldn't make the backup",true)}
 }
 async function switchFile(){
@@ -1760,6 +1829,7 @@ function gmailSetupModal(){
 function openModal(html){
   $("#modalRoot").innerHTML=`<div class="modal-bg" id="mbg"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
   $("#mbg").addEventListener("click",e=>{if(e.target.id==="mbg"||e.target.closest("[data-close]"))closeModal()});
+  enhancePw($("#modalRoot"));
 }
 function closeModal(){$("#modalRoot").innerHTML=""}
 document.addEventListener("keydown",e=>{if(e.key==="Escape"&&$("#mbg"))closeModal()});
