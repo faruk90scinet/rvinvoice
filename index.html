@@ -430,15 +430,15 @@ body,.gate{background:transparent}html{background:var(--bg)}
 .lbig{font-family:var(--display);font-size:28px;font-weight:700;letter-spacing:-.02em;margin-bottom:8px}.lbig span{display:block;font:500 13px var(--ui);color:var(--muted);letter-spacing:0}
 .lmini{display:flex;justify-content:space-between;gap:10px;width:calc(100% + 20px);margin-inline:-10px;border:0;background:none;padding:9px 10px;border-radius:10px;cursor:pointer;text-align:left}.wn{color:var(--gold-ink)}
 /* invoices list */
-.period{width:auto;flex:0 0 auto;height:36px;font-weight:600;font-size:13px}.toolbar .search .inp{height:36px}
+select.inp.period{width:auto;flex:0 0 auto;height:36px;font-weight:600;font-size:13px}.toolbar .search .inp{height:36px}
 .list-sum{display:flex;justify-content:space-between;gap:12px;padding:10px 16px;font-size:13px;color:var(--muted);border-bottom:1px solid var(--line)}.list-sum b{color:var(--ink)}
 .acts{white-space:nowrap;text-align:right}.acts .btn{margin-left:6px;opacity:0;transition:opacity .12s}.inv-tbl tr:hover .acts .btn,.acts .btn:focus-visible{opacity:1}
 @media (pointer:coarse){.acts .btn{opacity:1}}
-.ltag{display:inline-block;font-size:11.5px;font-weight:600;color:var(--gold-ink);background:var(--gold-soft);border-radius:6px;padding:1px 7px;margin-top:3px;align-self:flex-start}
+.ltag{display:inline-block;font-size:11.5px;font-weight:600;color:var(--gold-ink);background:var(--gold-soft);border-radius:6px;padding:1px 7px;margin-top:3px;align-self:flex-start}.r .ltag{display:block;width:max-content;margin-left:auto}
 /* loans */
 .loans{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));gap:16px}
-.loan{padding:18px 20px;display:flex;flex-direction:column;gap:14px;cursor:pointer;transition:border-color .15s,transform .15s}.loan:hover{border-color:var(--green)}
-.loan>.row{margin-top:auto}
+.loan-card{padding:18px 20px;display:flex;flex-direction:column;gap:14px;cursor:pointer;transition:border-color .15s,transform .15s}.loan-card:hover{border-color:var(--green)}
+.loan-card>.row{margin-top:auto}
 .lcur{display:flex;flex-direction:column;gap:7px}.lcur+.lcur{border-top:1px solid var(--line);padding-top:12px}
 .lrow{display:flex;justify-content:space-between;gap:12px;align-items:baseline;color:var(--muted)}.lrow .num{color:var(--ink);font-weight:600}.lrow b.num{font-family:var(--display);font-size:22px}.lrow.sm{font-size:12.5px}.lrow.tot{border-top:1px solid var(--line);padding-top:7px;color:var(--ink);font-weight:700}
 .lbar{height:8px;border-radius:9px;background:var(--surface-2);box-shadow:inset 0 0 0 1px var(--line);overflow:hidden}.lbar i{display:block;height:100%;border-radius:9px;background:linear-gradient(90deg,#096f3d,#23b46f)}
@@ -1363,9 +1363,9 @@ function loanSums(book){const t={USD:{got:0,rep:0,owe:0},BDT:{got:0,rep:0,owe:0}
 function twoCur(t,k){const u=t.USD[k],b=t.BDT[k];return u||!b?{main:fmtMoney(u,"USD"),sub:b?"and "+fmtMoney(b,"BDT"):""}:{main:fmtMoney(b,"BDT"),sub:""}}
 function loanBar(c){const p=c.got?Math.min(100,Math.round(c.rep/c.got*100)):0;return `<div class="lbar" role="img" aria-label="${p}% repaid"><i style="width:${p}%"></i></div>`}
 function loanState(a){const cs=Object.values(a.cur);return cs.some(c=>c.rep>c.got)?"check":cs.some(c=>c.bal>0)?"open":"done"}
-const LOAN_PILL={check:'<span class="pill overdue">Check the loan amount</span>',open:'<span class="pill sent">Repaying</span>',done:'<span class="pill paid">Fully repaid</span>'};
+const LOAN_PILL={check:'<span class="pill overdue">Check amount</span>',open:'<span class="pill sent">Repaying</span>',done:'<span class="pill paid">Fully repaid</span>'};
 function loanAcctBody(a){
-  return Object.entries(a.cur).map(([k,c])=>`<div class="lcur"><div class="lrow"><span>Still to repay</span><b class="num">${fmtMoney(Math.max(0,c.bal),k)}</b></div>${loanBar(c)}<div class="lrow sm"><span>Repaid ${fmtMoney(c.rep,k)}</span><span>of ${fmtMoney(c.got,k)}</span></div>${c.rep>c.got?`<div class="lwarn">${c.got?`Your invoices repay ${fmtMoney(r2(c.rep-c.got),k)} more than the loan recorded here.`:`Your invoices already repaid ${fmtMoney(c.rep,k)}, but the loan itself isn't recorded yet.`} Record the loan to see what's left.</div>`:""}</div>`).join("");
+  return Object.entries(a.cur).map(([k,c])=>`<div class="lcur"><div class="lrow"><span>Still to repay</span><b class="num">${fmtMoney(Math.max(0,c.bal),k)}</b></div>${loanBar(c)}<div class="lrow sm"><span>Repaid ${fmtMoney(c.rep,k)}</span><span>of ${fmtMoney(c.got,k)}</span></div>${c.rep>c.got?`<div class="lwarn">${c.got?`Your invoices repay ${fmtMoney(r2(c.rep-c.got),k)} more than the loan recorded here. Check the loan amount or the repayments.`:`Your invoices already repaid ${fmtMoney(c.rep,k)}, but the loan itself isn't recorded yet. Record the loan to see what's left.`}</div>`:""}</div>`).join("");
 }
 function viewLoans(){
   const book=loanBook(),t=loanSums(book),rank={check:0,open:1,done:2};
@@ -1378,7 +1378,7 @@ function viewLoans(){
     <div class="card kpi"><div class="lbl"><i style="background:var(--gold)"></i>Loans received</div><div class="val">${g.main}</div><div class="sub">${g.sub||"All time"}</div></div>
     <div class="card kpi"><div class="lbl"><i style="background:var(--green)"></i>Repaid so far</div><div class="val">${r.main}</div><div class="sub">${r.sub||"Through invoices and other payments"}</div></div>
   </div>
-  <div class="loans">${list.map(a=>`<div class="card loan" data-loan-acct="${esc(a.key)}" tabindex="0" role="button" aria-label="Loan history for ${esc(a.name)}">
+  <div class="loans">${list.map(a=>`<div class="card loan-card" data-loan-acct="${esc(a.key)}" tabindex="0" aria-label="Loan history for ${esc(a.name)}">
     <div class="buyer-top"><div class="avatar" style="background:${avatarColor(a.name)}">${esc(initials(a.name))}</div><div style="min-width:0;flex:1"><div class="buyer-name">${esc(a.name)}</div><div class="buyer-co">${esc(a.company||"Customer")}</div></div>${LOAN_PILL[loanState(a)]}</div>
     ${loanAcctBody(a)}
     <div class="row"><button class="btn sm" data-loan-more="${esc(a.key)}">${icon("search")}See history</button>${loanState(a)==="open"?`<button class="btn sm primary" data-loan-pay="${esc(a.key)}">${icon("file")}Repay on a new invoice</button>`:loanState(a)==="check"?`<button class="btn sm primary" data-loan-rec="${esc(a.key)}">${icon("plus")}Record the loan</button>`:""}</div>
@@ -1712,7 +1712,8 @@ function bindEditor(){
     S.editBuyer=false;updateBuyerBtn();changed()},"change");
   const headNo=()=>{const h=$("#edBar h1");if(h)h.textContent=previewNumber(inv);$("#e_no").placeholder=autoNumber(inv)};
   const dueMark=()=>document.querySelectorAll("[data-due]").forEach(b=>b.setAttribute("aria-pressed",String(!!inv.issueDate&&inv.dueDate===addDays(inv.issueDate,b.dataset.due))));
-  on("e_issue",e=>{inv.issueDate=e.target.value;if(S.invIsNew)headNo();dueMark();changed()});
+  on("e_issue",e=>{const was=inv.issueDate;inv.issueDate=e.target.value;
+    if(S.invIsNew&&was&&inv.issueDate&&inv.dueDate>=was){inv.dueDate=addDays(inv.issueDate,Math.round((new Date(inv.dueDate)-new Date(was))/864e5));$("#e_due").value=inv.dueDate}if(S.invIsNew)headNo();dueMark();changed()});
   on("e_due",e=>{inv.dueDate=e.target.value;dueMark();changed()});
   document.querySelectorAll("[data-due]").forEach(b=>b.addEventListener("click",()=>{inv.dueDate=addDays(inv.issueDate||todayISO(),b.dataset.due);$("#e_due").value=inv.dueDate;dueMark();changed()}));dueMark();
   on("e_no",e=>{const v=e.target.value.trim();
@@ -1858,7 +1859,8 @@ function duplicate(){
   const src=S.inv;const t=todayISO();
   const copy=JSON.parse(JSON.stringify(src));
   Object.assign(copy,{id:uid("inv"),number:"",seq:0,year:0,month:0,billingMonth:"",issueDate:t,dueDate:addDays(t,S.settings.dueDays??7),status:"draft",paidDate:"",sentAt:"",createdAt:""});
-  S.inv=copy;S.invIsNew=true;S.dirty=true;render();toast("Copy ready. Save it to give it a number.");
+  const hadLoan=copy.deductions?.some(isLoanDed);copy.deductions=(copy.deductions||[]).filter(d=>!isLoanDed(d));
+  S.inv=copy;S.invIsNew=true;S.dirty=true;S.editBuyer=false;render();toast(hadLoan?"Copy ready, without the loan repayment. Save it to give it a number.":"Copy ready. Save it to give it a number.");
 }
 
 /* ---------- invoice paper ---------- */
